@@ -41,11 +41,13 @@ export async function addPhoto(env, { data, mime, w, h, by, now }) {
 
 // The picture itself, from R2 when it's there, otherwise from the database. Null when this family has no such photo.
 export async function photoResponse(env, id) {
-  const ph = await env.DB.prepare('SELECT data, mime, r2_key FROM photos WHERE id=? AND household_id=?').bind(id, env.HID).first(); if (!ph) return null;
+  // Ask for the picture itself only when file storage doesn't have it: it's big, and reading it costs time.
+  const ph = await env.DB.prepare('SELECT mime, r2_key FROM photos WHERE id=? AND household_id=?').bind(id, env.HID).first(); if (!ph) return null;
   const headers = { 'content-type': ph.mime, 'cache-control': 'private, max-age=31536000, immutable' };
   if (ph.r2_key && hasStore(env)) { const obj = await env.PHOTOS.get(ph.r2_key).catch(() => null); if (obj) return new Response(obj.body, { headers: { ...headers, 'content-type': obj.httpMetadata?.contentType || ph.mime } }); }
-  if (!ph.data) return null;
-  return new Response(fromB64(ph.data), { headers });
+  const data = (await env.DB.prepare('SELECT data FROM photos WHERE id=? AND household_id=?').bind(id, env.HID).first())?.data;
+  if (!data) return null;
+  return new Response(fromB64(data), { headers });
 }
 
 export async function deletePhoto(env, id) {

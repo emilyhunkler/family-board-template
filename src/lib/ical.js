@@ -94,7 +94,39 @@ function parseRRule(v, zone) {
 // which is most of a calendar that holds years of history. "Clearly" leaves two days' room on each side.
 const USED = new Set(['BEGIN', 'END', 'UID', 'SUMMARY', 'LOCATION', 'DESCRIPTION', 'STATUS', 'DTSTART', 'DTEND', 'DURATION', 'RRULE', 'RECURRENCE-ID', 'EXDATE']);
 const rawDay = (v) => (/^\d{8}/.exec(v.trim()) || [''])[0];
+// A feed holds years of history, and reading it line by line is the costliest thing the board does. So with a
+// `range`, first pick out the events that could touch it by a quick look at each event's raw text: repeating
+// events, moved repeats and anything the quick look can't be sure of are always kept for the full read below.
+const dayOf = (d, n) => new Date(d.getTime() + n * 86400000).toISOString().slice(0, 10).replace(/-/g, '');
+// The day (YYYYMMDD) a property of one event starts on; null when it isn't there or isn't plain (folded onto
+// a second line, ...), so the event is kept for the full read.
+function rawProp(head, name) {
+  let i = head.indexOf('\n' + name); while (i >= 0 && head[i + 1 + name.length] !== ':' && head[i + 1 + name.length] !== ';') i = head.indexOf('\n' + name, i + 1);
+  if (i < 0) return null; let e = head.indexOf('\n', i + 1); if (e < 0) e = head.length;
+  if (head[e + 1] === ' ' || head[e + 1] === '\t') return null;
+  const c = head.indexOf(':', i); if (c < 0 || c > e) return null; const m = /^\s*(\d{8})/.exec(head.slice(c + 1, Math.min(e, c + 12))); return m ? m[1] : null;
+}
+// Could this event touch the days lo..hi? Repeats, moved repeats and anything unclear say yes.
+function mayMatter(block, lo, hi) {
+  const n = block.indexOf('\nBEGIN:', 1); const head = n < 0 ? block : block.slice(0, n); // the event's own lines, not its reminders
+  if (head.includes('\nRRULE') || head.includes('\nRECURRENCE-ID') || head.includes('\nDURATION')) return true;
+  const s = rawProp(head, 'DTSTART'); if (!s) return true;
+  let e = ''; if (head.includes('\nDTEND')) { e = rawProp(head, 'DTEND'); if (!e) return true; }
+  return s <= hi && (e || s) >= lo; // the same test the full read makes
+}
+// The raw text of each event that could touch the range, or null when the feed isn't laid out as expected.
+export function eventBlocks(text, range) {
+  const lo = dayOf(range.from, -2), hi = dayOf(range.to, 2); const out = [];
+  let i = text.startsWith('BEGIN:VEVENT') ? 0 : text.indexOf('\nBEGIN:VEVENT'); if (i < 0) return null; if (i > 0) i++;
+  while (i >= 0) {
+    let j = text.indexOf('\nEND:VEVENT', i); j = j < 0 ? text.length : j + 11;
+    const block = text.slice(i, j); if (mayMatter(block, lo, hi)) out.push(block);
+    i = text.indexOf('\nBEGIN:VEVENT', j - 1); if (i >= 0) i++;
+  }
+  return out;
+}
 export function parseICS(text, zone, range) {
+  if (range) { const b = eventBlocks(text, range); if (b) text = b.join('\n'); }
   const events = []; let cur = null, depth = 0;
   const pad = (d, n) => new Date(d.getTime() + n * 86400000).toISOString().slice(0, 10).replace(/-/g, '');
   const lo = range ? pad(range.from, -2) : '', hi = range ? pad(range.to, 2) : '';
