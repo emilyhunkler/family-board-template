@@ -7,12 +7,14 @@ date when it goes live (see RELEASING.md).
 ## Unreleased
 
 ### For families
+- Tasks for the grown-ups: anyone in the family can ask Mom or Dad (whatever your board calls them) to do something, by a day and a time if it matters, like "Review the field trip form, Thursday at 5 PM". It shows on the kitchen screen and on grown-ups' phones, with a box to tick when it's done. The grown-up it's for gets a phone notification if they've turned notifications on, and tasks due today are in the morning message. Removing one is for grown-ups.
 - A friendlier, shorter sign-up page: three small steps (sign up, add your crew, put it in the kitchen), a note that any phone or computer works and no tablet is needed yet, and just three boxes before Continue with Google.
 - Buying in the wardrobe works again. A kid's 👕 Wardrobe button now always opens that kid's own wardrobe. Before, it stayed on whichever kid was open first, so Lydia could end up shopping with Ivette's stars and be told she needed more.
 - Tapping something not owned yet opens a calm card on the board itself with just the facts, like "Big bow costs 6 stars" and how many stars the kid has, and two big buttons, "Get it" and "Keep saving". It used to use the browser's own yes/no box, which an iPad can hide or skip. Items a kid can afford have a gold price tag; for the rest, the card says plainly how many more stars to go.
 - Feedback: one press of Send sends one note. The button says "Sending…" until it's done, then "Thank you! It's sent." The same note sent again within 10 minutes isn't saved twice.
 
 ### Behind the scenes
+- New table `grownup_tasks` (migration 0015, add-only). The board reads it in the same request as everything else, so there's no extra polling or scheduled work.
 - Family photos are kept in Cloudflare R2 file storage, one folder per family, instead of in the shared database, which was mostly photos. Photos added before are copied over a few at a time by the 15-minute job, each copy checked, with the original kept until it's cleared by hand (see RELEASING.md). Sites without R2 keep photos in the database as before.
 
 ## 2026-11-22

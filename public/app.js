@@ -182,6 +182,7 @@ function Home({ b, go, openEv, setPage, refresh }) {
         ${k.payday ? html`<span class="paybadge">💰 Pay day! Tap to collect ${money(k.payday.total)}</span>` : k.bank?.on && k.bank.balance > 0 ? html`<div class="bankmini">🏦 ${money(k.bank.balance)} in the bank</div>` : ''}</div></div>`)}</div>
     <div class="card prize"><div class="ic">${prize.emoji}</div><div class="t">This week's prize: ${prize.title}<small>Every task all week (${prize.missesAllowed} miss${prize.missesAllowed === 1 ? '' : 'es'} allowed) and ${prize.bonusStars} bonus stars.</small></div>
       <div class="pb">${b.kids.map((k) => html`<div>${k.name} · ${k.week.prize.onTrack ? `${k.week.misses} miss${k.week.misses === 1 ? '' : 'es'}` : 'missed too many'} · ★ ${k.week.bonusStars}/${prize.bonusStars}<div class="bar"><i style=${{ width: Math.round(100 * k.week.prize.progress) + '%', background: k.color }}></i></div></div>`)}</div></div>
+    <${GrownupTasks} b=${b} refresh=${refresh} />
     <div class="now">${todays.length ? todays.map((e) => { const s = new Date(e.start), en = new Date(e.end); const live = !e.allDay && s <= now && now < en; const past = en < now; return html`<div class=${'card ev' + (live ? ' live' : past ? ' past' : '')} onClick=${() => openEv(e)}><span class="tm">${live ? 'Now' : e.timeLabel}</span><span class="pip" style=${{ background: e.color }}></span><span class="tt">${e.emoji} ${e.title}<small>${e.who}${e.place ? ' · leave ' + e.place.leaveBy : ''}${e.location ? ' · ' + e.location.split(',')[0] : ''}</small></span></div>`; }) : html`<div class="card ev"><span class="tt">Nothing on the calendar today 🎈</span></div>`}</div>
   </div>`;
 }
@@ -730,6 +731,47 @@ function PushCard({ b }) {
       : st === 'unsupported' ? html`<p>This browser can't get notifications. Get the app instead, then open it from its icon.</p><button class="pill" onClick=${openApp}>Get the app</button>`
       : html`<p>The kitchen screen can send you the grocery list or a note, and you'll hear when a quest needs approving.</p><button class="pill" onClick=${async () => { setMsg(''); try { await enablePush(who); setSt('on'); chime('win'); toast('Notifications on'); } catch (e) { setMsg(e.message); } }}>Turn on notifications</button>${msg ? html`<p class="pterr">${msg}</p>` : ''}`}</div>`;
 }
+// Tasks for the grown-ups: anyone can ask Mom or Dad to do something, by a day and maybe a time. Tap the box when it's done.
+const clock12 = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return `${((h + 11) % 12) + 1}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; };
+export function gtWhen(t, today) {
+  if (!t.due_date) return { text: '', late: false };
+  const at = t.due_time ? ' at ' + clock12(t.due_time) : ''; const d = fromYmd(t.due_date);
+  if (t.due_date < today) return { text: `was for ${DAYN[d.getDay()]}`, late: true };
+  if (t.due_date === today) return { text: `today${at}`, late: false, soon: true };
+  if (t.due_date === addDays(today, 1)) return { text: `tomorrow${at}`, late: false };
+  return { text: (t.due_date <= addDays(today, 6) ? DAYN[d.getDay()] : `${MON[d.getMonth()]} ${d.getDate()}`) + at, late: false };
+}
+function GrownupTasks({ b, refresh, phone, withPin }) {
+  const [adding, setAdding] = useState(false); const [busy, setBusy] = useState(0);
+  const ps = b.config.family.parents || []; const list = b.grownupTasks || []; if (!ps.length) return '';
+  const tick = async (e, t) => { e.stopPropagation(); setBusy(t.id); try { await api('/api/grownup-task/' + t.id, { done: !t.done_at }); if (!t.done_at) { chime('win'); toast(`Nice work, ${ps.find((p) => p.id === t.who)?.name || 'grown-up'}! ✓`); } refresh(); } catch (er) { toast(er.message); } finally { setBusy(0); } };
+  const remove = (t) => withPin(async (pin) => { try { await del('/api/grownup-task/' + t.id, pin); refresh(); } catch (er) { toast(er.message); } });
+  const names = andList(ps.map((p) => p.name));
+  if (!list.length && !phone) return html`<div class="gtline"><span>📋 Need ${grownups(b)} to do something?</span><button class="pill sm ghost" onClick=${() => setAdding(true)}>+ Ask them</button>${adding ? html`<${GrownupTaskSheet} b=${b} refresh=${refresh} onClose=${() => setAdding(false)} />` : ''}</div>`;
+  return html`<div class="card ptcard gtcard"><div class="pth">📋 For ${names} <span>${list.filter((t) => !t.done_at).length || ''}</span><button class="pill sm ghost" onClick=${() => setAdding(true)}>+ Add</button></div>
+    ${ps.map((p) => { const mine = list.filter((t) => t.who === p.id); if (!mine.length) return ''; return html`<div class="gtwho"><b style=${{ color: p.color }}>${p.name}</b>
+      ${mine.map((t) => { const w = gtWhen(t, b.today); return html`<div class=${'gtrow' + (t.done_at ? ' done' : '')} key=${t.id}><button class=${'gtbox' + (t.done_at ? ' on' : '')} disabled=${busy === t.id} title=${t.done_at ? 'Not done yet' : 'Done'} onClick=${(e) => tick(e, t)}>${t.done_at ? '✓' : ''}</button>
+        <span>${t.title}<small>${w.text && !t.done_at ? html`<em class=${w.late ? 'late' : w.soon ? 'soon' : ''}>${w.text}</em>` : ''}${t.done_at ? 'done 🎉' : t.from_who ? `${w.text ? ' · ' : ''}from ${t.from_who}` : ''}</small></span>
+        ${phone ? html`<button class="gtx" title="Remove" onClick=${() => remove(t)}>×</button>` : ''}</div>`; })}</div>`; })}
+    ${!list.length ? html`<small class="ptempty">Nothing on their list. Tap + Add to ask ${grownups(b)} for something.</small>` : ''}
+    ${adding ? html`<${GrownupTaskSheet} b=${b} refresh=${refresh} onClose=${() => setAdding(false)} />` : ''}</div>`;
+}
+function GrownupTaskSheet({ b, refresh, onClose, who: first }) {
+  const ps = b.config.family.parents || []; const mineId = b.me?.kind === 'parent' ? b.me.personId : null;
+  const [t, setT] = useState(''); const [who, setWho] = useState(first || ps.find((p) => p.id !== mineId)?.id || ps[0]?.id);
+  const [day, setDay] = useState(b.today); const [time, setTime] = useState(''); const [from, setFrom] = useState(''); const [busy, setBusy] = useState(false);
+  const signedIn = b.me?.kind === 'parent'; const askers = [...b.kids.map((k) => k.name), ...ps.map((p) => p.name)];
+  const go = async () => { if (!t.trim() || busy) return; setBusy(true); try { await api('/api/grownup-task', { who, title: t.trim(), date: day || null, time: day && time ? time : null, from: signedIn ? '' : from }); chime('ok'); toast(`Added for ${ps.find((p) => p.id === who)?.name} 📋`); refresh(); onClose(); } catch (e) { toast(e.message); setBusy(false); } };
+  const days = [[b.today, 'Today'], [addDays(b.today, 1), 'Tomorrow'], ['', 'Any day']];
+  return html`<div class="ov" onClick=${onClose}><div class="sheet gtsheet" style="width:min(480px,100%)" onClick=${(e) => e.stopPropagation()}><button class="close" onClick=${onClose}>×</button>
+    <h3>📋 Ask a grown-up</h3>
+    <div class="cf"><label>Who is it for?</label><div class="chips big">${ps.map((p) => html`<button class=${who === p.id ? 'on' : ''} onClick=${() => setWho(p.id)}><i class="sw" style=${{ background: p.color }}></i>${p.name}</button>`)}</div></div>
+    <div class="cf"><label>What should they do?</label><input class="gbox" autofocus value=${t} maxlength="120" placeholder="Sign my reading log" onInput=${(e) => setT(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && go()} /></div>
+    <div class="cf"><label>By when?</label><div class="chips big">${days.map(([d, l]) => html`<button class=${day === d ? 'on' : ''} onClick=${() => setDay(d)}>${l}</button>`)}<input type="date" class="gtdate" value=${day} min=${b.today} onInput=${(e) => setDay(e.target.value)} /></div>
+      ${day ? html`<div class="gttime"><input type="time" value=${time} onInput=${(e) => setTime(e.target.value)} />${time ? html`<button class="pill sm ghost" onClick=${() => setTime('')}>No time</button>` : html`<small>Add a time if it matters</small>`}</div>` : ''}</div>
+    ${signedIn ? '' : html`<div class="cf"><label>Who’s asking?</label><div class="chips">${askers.map((n) => html`<button class=${from === n ? 'on' : ''} onClick=${() => setFrom(from === n ? '' : n)}>${n}</button>`)}</div></div>`}
+    <div class="btns"><button class="pill" disabled=${!t.trim() || !who || busy} onClick=${go}>Add it</button></div></div></div>`;
+}
 // The grown-ups' home screen on their phones: what needs them, how the kids are doing, groceries, and today.
 function ParentToday({ b, refresh, setPage, openEv, withPin, openParents, openKids }) {
   const [, setHidTick] = useState(0);
@@ -751,6 +793,7 @@ function ParentToday({ b, refresh, setPage, openEv, withPin, openParents, openKi
     ${b.notes.length ? html`<div class="card ptcard"><div class="pth">📌 On the kitchen screen <span>${b.notes.length}</span></div>
       ${b.notes.map((n) => html`<div class="ptrow"><span>${n.text} <small>${n.from_who ? 'from ' + n.from_who + ' · ' : ''}${ago(n.created_at)}</small></span><button class="pill sm ghost" onClick=${async () => { await del('/api/note/' + n.id); chime('ok'); refresh(); }}>Remove</button></div>`)}
       <button class="ptmore" onClick=${() => setQuick('note')}>+ Post another note</button></div>` : ''}
+    <${GrownupTasks} b=${b} refresh=${refresh} phone=${true} withPin=${withPin} />
     <div class="card ptcard"><div class="pth">⭐ ${andList(b.kids.map((k) => k.name))} today</div>
       ${b.kids.map((k) => { const mine = k.today.filter((t) => !t.doneByOther); const done = mine.filter((t) => t.done).length; const left = mine.filter((t) => !t.done); const m = minsUntil(k.leaveTime, now);
         return html`<button class="ptkid" onClick=${() => setPage(k.id)}><${Avatar} kid=${k} size="48px" /><div class="ptk"><div><b>${k.name}</b> <span class="ptc">${done}/${mine.length}</span>${b.isSchoolDay && m > 0 && m < 240 ? html`<em>out the door in ${m} min</em>` : ''}</div>
