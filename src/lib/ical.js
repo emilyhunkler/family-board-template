@@ -125,6 +125,11 @@ export function eventBlocks(text, range) {
   }
   return out;
 }
+// What the board reads from these events, one property a line, in a set order: Google rewrites other lines
+// (download time stamps and more) on every download, so comparing this tells whether anything shown changed.
+export function eventsKey(blocks) {
+  return blocks.map((b) => unfold(b).split('\n').filter((l) => { const c = l.indexOf(':'), sc = l.indexOf(';'); return c > 0 && USED.has(l.slice(0, sc >= 0 && sc < c ? sc : c).toUpperCase()); }).join('\n')).sort().join('\n\n');
+}
 export function parseICS(text, zone, range) {
   if (range) { const b = eventBlocks(text, range); if (b) text = b.join('\n'); }
   const events = []; let cur = null, depth = 0;

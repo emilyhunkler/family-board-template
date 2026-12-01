@@ -163,6 +163,8 @@ test('a feed in a new order, or with old history edited, is not worked out again
   await job(); mark();
   text = cal(old('Old'), soon, near('Soccer')); await job(); assert.ok(!workedOut(), 'same events, listed in another order');
   text = cal(near('Soccer'), soon, old('Old, renamed')); await job(); assert.ok(!workedOut(), 'only years-old history changed');
+  // Google also rewrites lines the board never shows (on Dec 1 the live feeds changed on every download).
+  text = cal([...near('Soccer'), 'SEQUENCE:3', 'LAST-MODIFIED:20261201T160000Z', 'ATTENDEE;CN=Coach:mailto:coach@example.com'], soon, old('Old')); await job(); assert.ok(!workedOut(), 'only lines the board never shows changed');
   text = cal(near('Soccer at the park'), soon, old('Old')); await job(); assert.ok(workedOut(), 'a change near today comes through');
   const saved = db.prepare("SELECT value FROM cache WHERE key LIKE 'cal:%' AND household_id=1").get().value;
   assert.ok(saved.includes('Soccer at the park') && saved.includes('Library'));
