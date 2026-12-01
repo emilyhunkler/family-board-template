@@ -616,3 +616,17 @@ button.gsrow{width:100%;background:none;text-align:left;border-radius:12px}butto
 .gpkids button small{display:block;font-size:12px;color:var(--muted)}
 .gpfoot{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;justify-content:center}
 @media (max-width:600px){.gpcard{padding:20px 18px}.gpcard h2{font-size:26px}.gpsay{font-size:17px}.gpcard .gpm{width:110px;height:110px}}
+/* Tasks for the grown-ups */
+.gtsec{margin-top:10px;padding-top:10px;border-top:2px solid var(--line);display:flex;flex-direction:column;gap:12px}
+.gtwho{display:flex;gap:12px;align-items:flex-start}.gtav{flex:none;width:48px;height:48px;border-radius:50%;color:#fff;font-family:var(--head);font-weight:900;font-size:22px;display:grid;place-items:center}
+.gtlist{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}.gtlist>b{font-family:var(--head);font-size:18px;color:var(--ink)}
+.home-page .gtcard{margin-top:14px;padding:16px 20px}.gth{font-family:var(--head);font-weight:900;font-size:20px;color:var(--navy);margin-bottom:10px}.gtgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px 24px}
+.gtrow{display:flex;align-items:center;gap:10px;font-weight:800;font-size:15px;color:var(--ink)}.gtrow span{flex:1;min-width:0;overflow-wrap:anywhere}
+.gtrow small{display:block;font-size:12px;font-weight:700;color:var(--muted)}.gtrow em{font-style:normal}.gtrow em.soon{color:var(--leaf)}.gtrow em.late{color:#b45309}
+.gtrow.done span{color:var(--muted);text-decoration:line-through}.gtrow.done small{text-decoration:none}
+.gtbox{flex:none;width:30px;height:30px;border-radius:9px;border:2.5px solid var(--navy);background:var(--card);color:#fff;font-weight:900;font-size:17px;display:grid;place-items:center}.gtbox.on{background:var(--leaf);border-color:var(--leaf)}
+.gtx{flex:none;width:28px;height:28px;border-radius:50%;background:var(--soft);color:var(--muted);font-weight:900;font-size:16px}
+.qsheet .chips{margin-top:4px}.qlab{display:block;margin-top:12px;font-size:12px;font-weight:900;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2)}.qlab small{text-transform:none;letter-spacing:0;font-weight:700;color:var(--muted);margin-left:6px}
+.qsheet .chips .qday{background:var(--soft);border-radius:999px;padding:10px 16px;font-weight:800;font-size:15px}.qsheet .chips .qday.on{background:var(--navy);color:#fff}.gtsec .gtwho{padding:0 8px}
+.qday{position:relative;display:inline-flex;align-items:center;cursor:pointer}.qday input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.gttime{display:flex;align-items:center;gap:10px;margin-top:4px}.gttime input{border:2px solid var(--line);border-radius:12px;padding:7px 10px;font-weight:800;font-size:15px;background:var(--card);color:var(--ink)}

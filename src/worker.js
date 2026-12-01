@@ -13,6 +13,7 @@ import * as APP from './lib/app.js';
 import * as ID from './lib/ideas.js';
 import { mergeChanges } from './lib/merge.js';
 import * as PH from './lib/photos.js';
+import * as GT from './lib/grownups.js';
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const err = (msg, status = 400, extra = {}) => json({ error: msg, ...extra }, status);
@@ -157,13 +158,15 @@ async function board(env, cfg, req, url) {
   // Kids' bank: money in and out, cash asked for, weeks already paid, and saved pay day totals.
   const bankOn = cfg.bank?.on !== false; const payDayYmd = addDaysYmd(wk, 6);
   const closed = BK.payDayClosed(today, payDayYmd, parts(now, zone), cfg.week?.closesAt, live);
-  const [moneyRows, payouts, cashReqs, snaps, ideaRow] = await Promise.all([
+  const [moneyRows, payouts, cashReqs, snaps, ideaRow, grownupRows] = await Promise.all([
     env.DB.prepare("SELECT kid, kind, amount, note, created_at FROM ledger WHERE kind IN ('jar','cashout') AND household_id=? ORDER BY id DESC LIMIT 300").bind(env.HID).all().then((r) => r.results),
     env.DB.prepare("SELECT kid, week FROM ledger WHERE kind='payout' AND week>=? AND household_id=?").bind(addDaysYmd(wk, -7 * (BK.KEEP_WEEKS + 1)), env.HID).all().then((r) => r.results),
     // Before the bank's table exists (its migration not applied yet), there are just no cash requests.
     (async () => (await env.DB.prepare("SELECT * FROM cash_requests WHERE (status='pending' OR requested_at>?) AND household_id=? ORDER BY id DESC").bind(new Date(Date.now() - 14 * 86400000).toISOString(), env.HID).all()).results)().catch(() => []),
     getSetting(env, 'paychecks', {}),
     getSetting(env, 'idea', null),
+    // Tasks for the grown-ups (none before their table exists).
+    (async () => (await env.DB.prepare('SELECT * FROM grownup_tasks WHERE (done_at IS NULL OR done_at>?) AND household_id=? ORDER BY id LIMIT 200').bind(GT.doneSince(), env.HID).all()).results)().catch(() => []),
   ]);
   const kids = [];
   for (const k of cfg.kids) {
@@ -185,7 +188,7 @@ async function board(env, cfg, req, url) {
     if (JSON.stringify(snaps?.[wk]?.kids) !== JSON.stringify(cur)) await setSetting(env, 'paychecks', BK.withSnapshot(snaps, wk, cur, nowIso())); }
   const turnText = instToday.filter((i) => i.turn).map((i) => `${cfg.kids.find((k) => k.id === i.kids[0])?.name} has ${i.title.toLowerCase()} today`).join('. ');
   return { version: env.CF_VERSION_METADATA?.id || 'dev', stage: env.STAGE || '', now: now.toISOString(), today, zone, weekStart: wk, calWeekStart, payDay: payDayYmd, payDayClosed: closed, isSchoolDay: P.isSchoolDay(today, cfg), tomorrowSchool: P.isSchoolDay(addDaysYmd(today, 1), cfg),
-    config: publicConfig(cfg), idea: ID.ideaState(ideaRow, today), weather, tip, events: evs.events, rewardRequests: rewardReqs, photoIds, calendarStatus: evs.status, sampleData: evs.sample, kids, todos, claims, groceries, meals, notes, turnText, recent: logs, instancesToday: instToday };
+    config: publicConfig(cfg), idea: ID.ideaState(ideaRow, today), weather, tip, events: evs.events, rewardRequests: rewardReqs, photoIds, calendarStatus: evs.status, sampleData: evs.sample, kids, todos, claims, groceries, meals, notes, grownupTasks: GT.sortForBoard(grownupRows), turnText, recent: logs, instancesToday: instToday };
 }
 
 // Each day's chore list is saved while the day is on, so once it's over the board scores it from what was
@@ -492,7 +495,7 @@ async function authRoute(env, req, path, cfg, userCount, session) {
       const out = { exported_at: nowIso(), site: name, family };
       for (const t of AC.FAMILY_TABLES) {
         if (['cache', 'invites', 'pairings', 'app_handoffs'].includes(t)) continue;
-        const rows = (await env.DB.prepare(`SELECT * FROM ${t} WHERE household_id=?`).bind(env.HID).all()).results;
+        const rows = (await (async () => env.DB.prepare(`SELECT * FROM ${t} WHERE household_id=?`).bind(env.HID).all())().catch((e) => { if (/no such table/i.test(e.message)) return { results: [] }; throw e; })).results;
         out[t] = t === 'users' ? rows.map((u) => ({ email: u.email, name: u.name, person: u.person_id, created_at: u.created_at, last_login: u.last_login }))
           : t === 'sessions' ? rows.map((x) => ({ kind: x.kind, device: x.label, created_at: x.created_at, last_seen: x.last_seen }))
           : t === 'push_subs' ? rows.map((x) => ({ who: x.who, notifications: x.prefs, created_at: x.created_at }))
@@ -506,7 +509,7 @@ async function authRoute(env, req, path, cfg, userCount, session) {
     const f = await formOf(req);
     if (String(f.name || '').trim() !== family.trim()) return AC.accountPage({ site: name, family, isOwner: isOwner(env, session), msg: "The name didn't match, so nothing was deleted." });
     await PH.deleteFamilyPhotos(env);
-    for (const t of AC.FAMILY_TABLES) await env.DB.prepare(`DELETE FROM ${t} WHERE household_id=?`).bind(env.HID).run();
+    for (const t of AC.FAMILY_TABLES) await (async () => env.DB.prepare(`DELETE FROM ${t} WHERE household_id=?`).bind(env.HID).run())().catch((e) => { if (!/no such table/i.test(e.message)) throw e; });
     await env.DB.prepare('DELETE FROM households WHERE id=?').bind(env.HID).run();
     return withCookies(AC.deletedPage(name), A.clearCookie());
   }
@@ -586,6 +589,9 @@ async function morningBriefing(env, cfg, req) {
   if (P.isSchoolDay(today, cfg)) { const go = cfg.kids.filter((k) => k.leaveTime).map((k) => `${k.name} leaves ${k.leaveTime}`).join(', '); if (go) lines.push(go); }
   lines.push(evs.length ? evs.slice(0, 5).map((e) => `${e.timeLabel} ${e.title}`).join(' · ') : 'Nothing on the calendar');
   if (meal) lines.push(`Dinner: ${meal.text}`);
+  // Grown-ups' tasks due today (or still open from before).
+  const gts = await (async () => (await env.DB.prepare('SELECT * FROM grownup_tasks WHERE done_at IS NULL AND due_date<=? AND household_id=? ORDER BY due_date, due_time LIMIT 10').bind(today, env.HID).all()).results)().catch(() => []);
+  for (const p2 of cfg.family.parents) { const mine = gts.filter((t) => t.who === p2.id); if (mine.length) lines.push(`For ${p2.name}: ${mine.slice(0, 3).map((t) => t.title + (t.due_time && t.due_date === today ? ' by ' + GT.clock12(t.due_time) : '')).join(' · ')}${mine.length > 3 ? ` +${mine.length - 3}` : ''}`); }
   await notify(env, 'morning', 'Good morning ☀️', lines.join('\n'));
 }
 
@@ -751,6 +757,29 @@ export default {
       if (path === '/api/check' && method === 'POST') return doCheck(env, cfg, body, req);
       if (path === '/api/todo' && method === 'POST') { if (!body.title) return err('title required'); await env.DB.prepare('INSERT INTO todos(date,kid,title,stars,created_at,household_id) VALUES(?,?,?,?,?,?)').bind(body.date || today, body.kid || null, body.title, P.num(body.stars, 1), nowIso(), env.HID).run(); return json({ ok: true }); }
       if (path.startsWith('/api/todo/') && method === 'DELETE') { if (!admin()) return denyAdmin(req); await env.DB.prepare('DELETE FROM todos WHERE id=? AND household_id=?').bind(+path.split('/')[3], env.HID).run(); return json({ ok: true }); }
+      // Tasks for the grown-ups: anyone can add one or tick it off; removing one is for grown-ups.
+      if (path === '/api/grownup-task' && method === 'POST') {
+        const c = GT.cleanTask(body, cfg.family.parents); if (c.error) return err(c.error);
+        const from = session?.kind === 'parent' ? session.user_name : String(body.from || '').trim().slice(0, 40) || null;
+        const r = await env.DB.prepare('INSERT INTO grownup_tasks(who,title,due_date,due_time,from_who,created_at,household_id) VALUES(?,?,?,?,?,?,?)').bind(c.task.who, c.task.title, c.task.due_date, c.task.due_time, from, nowIso(), env.HID).run();
+        await log(env, 'grownup', null, `${from || 'Someone'} asked ${c.parent.name}: ${c.task.title}`);
+        // A note to that grown-up's phone, unless they added it for themselves.
+        if (!(session?.kind === 'parent' && session.person_id === c.parent.id) && (from || '').toLowerCase() !== c.parent.name.toLowerCase()) { const when = GT.whenText(c.task, today, addDaysYmd);
+          await notify(env, 'grownup', `${from || 'The family'} asked you 📋`, c.task.title + (when ? ` · ${when}` : ''), '/#today', c.parent.name); }
+        return json({ ok: true, id: r.meta.last_row_id });
+      }
+      if (path.startsWith('/api/grownup-task/') && method === 'POST') {
+        const t = await env.DB.prepare('SELECT * FROM grownup_tasks WHERE id=? AND household_id=?').bind(+path.split('/')[3], env.HID).first(); if (!t) return err('That task is gone', 404);
+        const done = body.done !== false; const by = session?.kind === 'parent' ? session.user_name : 'kitchen';
+        await env.DB.prepare('UPDATE grownup_tasks SET done_at=?, done_by=? WHERE id=? AND household_id=?').bind(done ? nowIso() : null, done ? by : null, t.id, env.HID).run();
+        const p2 = cfg.family.parents.find((x) => x.id === t.who);
+        if (done && !t.done_at) { await log(env, 'grownup', null, `${p2?.name || 'A grown-up'} did: ${t.title}`);
+          // Let whoever asked know, if it was the other grown-up.
+          const asker = cfg.family.parents.find((x) => x.name.toLowerCase() === (t.from_who || '').toLowerCase());
+          if (asker && asker.id !== t.who) await notify(env, 'grownup', `${p2?.name || 'It'}'s done ✓`, t.title, '/#today', asker.name); }
+        return json({ ok: true, done });
+      }
+      if (path.startsWith('/api/grownup-task/') && method === 'DELETE') { if (!admin()) return denyAdmin(req); await env.DB.prepare('DELETE FROM grownup_tasks WHERE id=? AND household_id=?').bind(+path.split('/')[3], env.HID).run(); return json({ ok: true }); }
       if (path === '/api/quest/claim' && method === 'POST') return claimQuest(env, cfg, body.kid, body.questId, body.title, body.stars, today);
       if (path === '/api/idea' && method === 'POST') return ideaAction(env, cfg, body, today);
       if (path === '/api/quiz/finish' && method === 'POST') return finishQuiz(env, cfg, body, today);
