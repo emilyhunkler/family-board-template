@@ -1,6 +1,6 @@
 import defaults from './config.default.js';
 import { upgradeWardrobe } from './lib/wardrobe.js';
-import { parseICS, eventBlocks, expandEvents, ymd, addDaysYmd, parts, zoned } from './lib/ical.js';
+import { parseICS, eventBlocks, eventsKey, expandEvents, ymd, addDaysYmd, parts, zoned } from './lib/ical.js';
 import * as P from './lib/points.js';
 import * as H from './lib/helpers.js';
 import { interpret } from './lib/voice.js';
@@ -76,10 +76,10 @@ async function loadIcs(env, url, req) {
 // the day, or the family's time zone. Working them out is the costliest thing the board does, so the 15-minute
 // job does it and screens just read the saved result. The job still downloads each feed, but first picks out
 // the few events that could show (a feed holds years of history), and when those are the same as last time
-// (ignoring the download time stamp Google puts on every event, and the order Google lists them in) it only
-// marks the saved copy fresh.
+// (looking only at what the board shows: Google rewrites time stamps and other lines on every download, and
+// lists events in any order) it only marks the saved copy fresh.
 const CAL_FRESH = 60 * 60 * 1000; // screens use the saved copy this long; the job refreshes it every 15 minutes
-async function feedSig(blocks) { return A.sha256hex(blocks.map((b) => b.replace(/^DTSTAMP[:;].*$/gm, '')).sort().join('\n')); }
+async function feedSig(blocks) { return A.sha256hex(eventsKey(blocks)); }
 async function calendarEvents(env, cal, req, zone, today, refresh) {
   const key = 'cal:' + cal.id; const sigKey = 'calsig:' + cal.id;
   const row = await env.DB.prepare('SELECT value, fetched_at FROM cache WHERE key=? AND household_id=?').bind(key, env.HID).first();
