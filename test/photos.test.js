@@ -133,3 +133,16 @@ test('the live board and the test copy keep photos in different buckets', () => 
   assert.equal(bucket('live'), 'family-board-photos');
   assert.equal(bucket('staging'), 'family-board-photos-staging');
 });
+
+test('showing a photo from file storage doesn\'t read the big copy kept in the database', async (t) => {
+  const R2 = fakeR2(); const { db, env } = await setup(t, { PHOTOS: R2 });
+  db.prepare("INSERT INTO photos(id,household_id,data,mime,size,created_at,r2_key) VALUES(901,1,?,'image/jpeg',?,?,'families/1/x')").run(PIC64, PIC.length, new Date().toISOString());
+  await R2.put('families/1/x', PIC, { httpMetadata: { contentType: 'image/jpeg' } });
+  const asked = []; const real = env.DB.prepare; env.DB.prepare = (sql) => { asked.push(sql); return real(sql); };
+  const r = await PH.photoResponse({ ...env, HID: 1 }, 901);
+  assert.deepEqual(new Uint8Array(await r.arrayBuffer()), PIC);
+  assert.ok(!asked.some((q) => /SELECT[^;]*\bdata\b/.test(q)), asked.join('\n'));
+  // When file storage has lost it, the database copy still shows.
+  R2.files.delete('families/1/x'); asked.length = 0;
+  assert.deepEqual(new Uint8Array(await (await PH.photoResponse({ ...env, HID: 1 }, 901)).arrayBuffer()), PIC);
+});

@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 let intlCalls = 0;
 const realParts = Intl.DateTimeFormat.prototype.formatToParts;
 Intl.DateTimeFormat.prototype.formatToParts = function (...a) { intlCalls++; return realParts.apply(this, a); };
-const { parseICS, expandEvents, parts, zoned, ymd } = await import('../src/lib/ical.js');
+const { parseICS, eventBlocks, expandEvents, parts, zoned, ymd } = await import('../src/lib/ical.js');
 
 const Z = 'America/New_York';
 const cal = (...events) => ['BEGIN:VCALENDAR', ...events.flatMap((e) => ['BEGIN:VEVENT', ...e, 'END:VEVENT']), 'END:VCALENDAR'].join('\r\n');
@@ -114,4 +114,56 @@ test('the 15-minute job only works out a calendar again when the calendar change
   text = feed('Soccer at the park', '20261120T103000Z'); await job();
   assert.ok(saved().value.includes('Soccer at the park'));
   assert.ok((await board()).some((e) => e.title === 'Soccer at the park'));
+});
+
+// The live board went over the free plan's 10 ms again (Dec 1): a family's Google feed holds years of history,
+// and the job read all of it, line by line, every 15 minutes. Now it first picks out the events that could show.
+test('picking out the events near today gives exactly the same calendar as reading the whole feed', () => {
+  const d = (y, m, day) => `${y}${String(m).padStart(2, '0')}${String(day).padStart(2, '0')}`;
+  const evs = [];
+  for (let i = 0; i < 400; i++) { const t = new Date(Date.UTC(2015, 0, 1) + i * 9 * 86400000); const s = d(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+    evs.push([`UID:old${i}`, 'SUMMARY:Old thing', 'DTSTAMP:20261201T154500Z', `DTSTART;TZID=America/New_York:${s}T090000`, `DTEND;TZID=America/New_York:${s}T100000`, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-P1D', 'END:VALARM']); }
+  evs.push(['UID:near', 'SUMMARY:Dentist', `DTSTART;TZID=America/New_York:20261203T150000`, `DTEND;TZID=America/New_York:20261203T160000`, 'BEGIN:VALARM', 'TRIGGER:-PT30M', 'DTSTART:20150101T000000Z', 'END:VALARM']);
+  evs.push(['UID:trip', 'SUMMARY:Long trip', 'DTSTART;VALUE=DATE:20261101', 'DTEND;VALUE=DATE:20261215']); // began before the window, runs into it
+  evs.push(['UID:allday', 'SUMMARY:No school', 'DTSTART;VALUE=DATE:20261224']);
+  evs.push(['UID:dur', 'SUMMARY:Camp', 'DTSTART:20261120T140000Z', 'DURATION:P30D']); // length given another way
+  evs.push(['UID:swim', 'SUMMARY:Swim', 'DTSTART;TZID=America/New_York:20150106T173000', 'DTEND;TZID=America/New_York:20150106T183000', 'RRULE:FREQ=WEEKLY;BYDAY=TU', 'EXDATE;TZID=America/New_York:20261208T173000']);
+  evs.push(['UID:swim', 'SUMMARY:Swim (moved)', 'RECURRENCE-ID;TZID=America/New_York:20261215T173000', 'DTSTART;TZID=America/New_York:20261216T173000', 'DTEND;TZID=America/New_York:20261216T183000']);
+  evs.push(['UID:folded', 'SUMMARY:Folded start', 'DTSTART;TZID=America/New_York:2026', ' 1210T090000', 'DTEND;TZID=America/New_York:20261210T100000']);
+  evs.push(['UID:cancel', 'SUMMARY:Called off', 'STATUS:CANCELLED', 'DTSTART:20261205T150000Z', 'DTEND:20261205T160000Z']);
+  const text = cal(...evs); const [from, to] = win([2026, 11, 24], [2027, 2, 1]);
+  const picked = eventBlocks(text, { from, to });
+  assert.ok(picked.length < 15, `${picked.length} events kept of ${evs.length}`); // the 400 old ones are skipped
+  const fast = expandEvents(parseICS(text, Z, { from, to }), from, to, Z, {});
+  const slow = expandEvents(parseICS(text, Z), from, to, Z, {}); // the whole feed, no picking
+  assert.deepEqual(fast, slow);
+  for (const t of ['Dentist', 'Long trip', 'No school', 'Camp', 'Swim', 'Swim (moved)', 'Folded start']) assert.ok(fast.some((e) => e.title === t), t);
+  assert.ok(!fast.some((e) => e.title === 'Called off' || e.title === 'Old thing'));
+});
+
+test('a feed in a new order, or with old history edited, is not worked out again', async (t) => {
+  const db = new DatabaseSync(':memory:'); const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort()) db.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const defaults = (await import('../src/config.default.js')).default; const cfg = structuredClone(defaults);
+  cfg.calendars = [{ ...cfg.calendars[0], url: 'https://calendar.test/family.ics', enabled: true }];
+  db.prepare("INSERT INTO settings(key,value,updated_at,household_id) VALUES('config',?,?,1)").run(JSON.stringify(cfg), new Date().toISOString());
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const near = (title) => ['UID:near', 'DTSTAMP:20261201T154500Z', `SUMMARY:${title}`, `DTSTART:${today}T170000Z`, `DTEND:${today}T180000Z`];
+  const soon = ['UID:soon', 'DTSTAMP:20261201T154500Z', 'SUMMARY:Library', `DTSTART:${today}T200000Z`, `DTEND:${today}T210000Z`];
+  const old = (title) => ['UID:old', 'DTSTAMP:20261201T154500Z', `SUMMARY:${title}`, 'DTSTART:20160301T150000Z', 'DTEND:20160301T160000Z'];
+  let text = cal(near("Soccer"), soon, old("Old"));
+  const realFetch = globalThis.fetch; globalThis.fetch = async (u) => { if (String(u).startsWith('https://calendar.test/')) return new Response(text); throw new Error('no network in tests'); };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const { default: worker } = await import('../src/worker.js');
+  const env = { DB: fakeD1(db), ASSETS: { fetch: async () => new Response('') }, LOCAL_DEV: '1' };
+  const job = async () => { const p = []; await worker.scheduled({}, env, { waitUntil: (x) => p.push(x) }); await Promise.all(p); };
+  // Mark the saved fingerprint, so a run that works the calendar out again (and saves a new one) shows.
+  const mark = () => db.prepare("UPDATE cache SET fetched_at='2000-01-01T00:00:00.000Z' WHERE key LIKE 'calsig:%'").run();
+  const workedOut = () => db.prepare("SELECT fetched_at FROM cache WHERE key LIKE 'calsig:%' AND household_id=1").get().fetched_at !== '2000-01-01T00:00:00.000Z';
+  await job(); mark();
+  text = cal(old('Old'), soon, near('Soccer')); await job(); assert.ok(!workedOut(), 'same events, listed in another order');
+  text = cal(near('Soccer'), soon, old('Old, renamed')); await job(); assert.ok(!workedOut(), 'only years-old history changed');
+  text = cal(near('Soccer at the park'), soon, old('Old')); await job(); assert.ok(workedOut(), 'a change near today comes through');
+  const saved = db.prepare("SELECT value FROM cache WHERE key LIKE 'cal:%' AND household_id=1").get().value;
+  assert.ok(saved.includes('Soccer at the park') && saved.includes('Library'));
 });

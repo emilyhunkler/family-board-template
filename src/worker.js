@@ -1,6 +1,6 @@
 import defaults from './config.default.js';
 import { upgradeWardrobe } from './lib/wardrobe.js';
-import { parseICS, expandEvents, ymd, addDaysYmd, parts, zoned } from './lib/ical.js';
+import { parseICS, eventBlocks, expandEvents, ymd, addDaysYmd, parts, zoned } from './lib/ical.js';
 import * as P from './lib/points.js';
 import * as H from './lib/helpers.js';
 import { interpret } from './lib/voice.js';
@@ -72,23 +72,26 @@ async function loadIcs(env, url, req) {
     return (await r.text()).replace(/\{kid1\}/g, k[0]?.name || 'Alex').replace(/\{kid2\}/g, k[1]?.name || k[0]?.name || 'Sam').replace(/\{parent1\}/g, p[0]?.name || 'Mom').replace(/\{parent2\}/g, p[1]?.name || p[0]?.name || 'Dad'); }
   const r = await fetch(url, { headers: { 'User-Agent': 'family-board/1.0' } }); if (!r.ok) throw new Error('calendar ' + r.status); return r.text();
 }
-// A calendar's events are worked out from its feed only when something changed: the feed itself, the day, or
-// the family's time zone. Working them out is the costliest thing the board does, so the 15-minute job does it
-// and screens just read the saved result. The job still downloads each feed, but when the feed is the same as
-// last time (ignoring the download time stamp Google puts on every event) it only marks the saved copy fresh.
+// A calendar's events are worked out from its feed only when something changed: the feed's events near today,
+// the day, or the family's time zone. Working them out is the costliest thing the board does, so the 15-minute
+// job does it and screens just read the saved result. The job still downloads each feed, but first picks out
+// the few events that could show (a feed holds years of history), and when those are the same as last time
+// (ignoring the download time stamp Google puts on every event, and the order Google lists them in) it only
+// marks the saved copy fresh.
 const CAL_FRESH = 60 * 60 * 1000; // screens use the saved copy this long; the job refreshes it every 15 minutes
-async function feedSig(text) { return A.sha256hex(text.replace(/^DTSTAMP[:;].*$/gm, '')); }
+async function feedSig(blocks) { return A.sha256hex(blocks.map((b) => b.replace(/^DTSTAMP[:;].*$/gm, '')).sort().join('\n')); }
 async function calendarEvents(env, cal, req, zone, today, refresh) {
   const key = 'cal:' + cal.id; const sigKey = 'calsig:' + cal.id;
   const row = await env.DB.prepare('SELECT value, fetched_at FROM cache WHERE key=? AND household_id=?').bind(key, env.HID).first();
   if (row && !refresh && Date.now() - Date.parse(row.fetched_at) < CAL_FRESH) return JSON.parse(row.value);
   const save = (k, v) => env.DB.prepare('INSERT INTO cache(key,value,fetched_at,household_id) VALUES(?,?,?,?) ON CONFLICT(household_id,key) DO UPDATE SET value=excluded.value, fetched_at=excluded.fetched_at').bind(k, v, nowIso(), env.HID).run();
   let text; try { text = await loadIcs(env, cal.url, req); } catch (e) { if (row) return refresh ? null : JSON.parse(row.value); throw e; }
-  const sig = await feedSig(text); const was = await env.DB.prepare('SELECT value FROM cache WHERE key=? AND household_id=?').bind(sigKey, env.HID).first();
+  const from = zoned(...addDaysYmd(today, -7).split('-').map(Number), 0, 0, 0, zone); const to = zoned(...addDaysYmd(today, 62).split('-').map(Number), 0, 0, 0, zone);
+  const blocks = eventBlocks(text, { from, to }) || [text]; text = null;
+  const sig = await feedSig(blocks); const was = await env.DB.prepare('SELECT value FROM cache WHERE key=? AND household_id=?').bind(sigKey, env.HID).first();
   const stamp = JSON.stringify({ sig, day: today, zone });
   if (row && was?.value === stamp) { await env.DB.prepare('UPDATE cache SET fetched_at=? WHERE key=? AND household_id=?').bind(nowIso(), key, env.HID).run(); return refresh ? null : JSON.parse(row.value); }
-  const from = zoned(...addDaysYmd(today, -7).split('-').map(Number), 0, 0, 0, zone); const to = zoned(...addDaysYmd(today, 62).split('-').map(Number), 0, 0, 0, zone);
-  const evs = expandEvents(parseICS(text, zone, { from, to }), from, to, zone, { calendar: cal.id });
+  const evs = expandEvents(parseICS(blocks.join('\n'), zone, { from, to }), from, to, zone, { calendar: cal.id });
   await save(key, JSON.stringify(evs)); await save(sigKey, stamp); return refresh ? null : evs;
 }
 // With refresh (the 15-minute job and the Refresh button), only bring the saved copies up to date and say how
