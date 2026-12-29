@@ -182,6 +182,7 @@ function Home({ b, go, openEv, setPage, refresh }) {
         ${k.payday ? html`<span class="paybadge">💰 Pay day! Tap to collect ${money(k.payday.total)}</span>` : k.bank?.on && k.bank.balance > 0 ? html`<div class="bankmini">🏦 ${money(k.bank.balance)} in the bank</div>` : ''}</div></div>`)}</div>
     <div class="card prize"><div class="ic">${prize.emoji}</div><div class="t">This week's prize: ${prize.title}<small>Every task all week (${prize.missesAllowed} miss${prize.missesAllowed === 1 ? '' : 'es'} allowed) and ${prize.bonusStars} bonus stars.</small></div>
       <div class="pb">${b.kids.map((k) => html`<div>${k.name} · ${k.week.prize.onTrack ? `${k.week.misses} miss${k.week.misses === 1 ? '' : 'es'}` : 'missed too many'} · ★ ${k.week.bonusStars}/${prize.bonusStars}<div class="bar"><i style=${{ width: Math.round(100 * k.week.prize.progress) + '%', background: k.color }}></i></div></div>`)}</div></div>
+    <${GrownupCard} b=${b} refresh=${refresh} />
     <div class="now">${todays.length ? todays.map((e) => { const s = new Date(e.start), en = new Date(e.end); const live = !e.allDay && s <= now && now < en; const past = en < now; return html`<div class=${'card ev' + (live ? ' live' : past ? ' past' : '')} onClick=${() => openEv(e)}><span class="tm">${live ? 'Now' : e.timeLabel}</span><span class="pip" style=${{ background: e.color }}></span><span class="tt">${e.emoji} ${e.title}<small>${e.who}${e.place ? ' · leave ' + e.place.leaveBy : ''}${e.location ? ' · ' + e.location.split(',')[0] : ''}</small></span></div>`; }) : html`<div class="card ev"><span class="tt">Nothing on the calendar today 🎈</span></div>`}</div>
   </div>`;
 }
@@ -730,6 +731,37 @@ function PushCard({ b }) {
       : st === 'unsupported' ? html`<p>This browser can't get notifications. Get the app instead, then open it from its icon.</p><button class="pill" onClick=${openApp}>Get the app</button>`
       : html`<p>The kitchen screen can send you the grocery list or a note, and you'll hear when a quest needs approving.</p><button class="pill" onClick=${async () => { setMsg(''); try { await enablePush(who); setSt('on'); chime('win'); toast('Notifications on'); } catch (e) { setMsg(e.message); } }}>Turn on notifications</button>${msg ? html`<p class="pterr">${msg}</p>` : ''}`}</div>`;
 }
+// Tasks for the grown-ups: anyone can ask Mom or Dad to do something, by a day and maybe a time. Tap the box when it's done.
+const clock12 = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return `${((h + 11) % 12) + 1}:${pad(m)} ${h < 12 ? 'AM' : 'PM'}`; };
+export function gtWhen(t, today) {
+  if (!t.due_date) return { text: '', late: false };
+  const at = t.due_time ? ' at ' + clock12(t.due_time) : ''; const d = fromYmd(t.due_date);
+  if (t.due_date < today) return { text: `was for ${DAYN[d.getDay()]}`, late: true };
+  if (t.due_date === today) return { text: `today${at}`, late: false, soon: true };
+  if (t.due_date === addDays(today, 1)) return { text: `tomorrow${at}`, late: false };
+  return { text: (t.due_date <= addDays(today, 6) ? DAYN[d.getDay()] : `${MON[d.getMonth()]} ${d.getDate()}`) + at, late: false };
+}
+// One grown-up's to-dos as tick-box rows. On a phone, a grown-up can also remove one.
+function GrownupRows({ b, p, refresh, withPin }) {
+  const [busy, setBusy] = useState(0); const mine = (b.grownupTasks || []).filter((t) => t.who === p.id); if (!mine.length) return '';
+  const tick = async (e, t) => { e.stopPropagation(); setBusy(t.id); try { await api('/api/grownup-task/' + t.id, { done: !t.done_at }); if (!t.done_at) { chime('win'); toast(`Nice work, ${p.name}! ✓`); } refresh(); } catch (er) { toast(er.message); } finally { setBusy(0); } };
+  const remove = (t) => withPin(async (pin) => { try { await del('/api/grownup-task/' + t.id, pin); refresh(); } catch (er) { toast(er.message); } });
+  return mine.map((t) => { const w = gtWhen(t, b.today); return html`<div class=${'gtrow' + (t.done_at ? ' done' : '')} key=${t.id}><button class=${'gtbox' + (t.done_at ? ' on' : '')} disabled=${busy === t.id} title=${t.done_at ? 'Not done yet' : 'Done'} onClick=${(e) => tick(e, t)}>${t.done_at ? '✓' : ''}</button>
+    <span>${t.title}<small>${w.text && !t.done_at ? html`<em class=${w.late ? 'late' : w.soon ? 'soon' : ''}>${w.text}</em>` : ''}${t.done_at ? 'done 🎉' : t.from_who ? `${w.text ? ' · ' : ''}from ${t.from_who}` : ''}</small></span>
+    ${withPin ? html`<button class="gtx" title="Remove" onClick=${() => remove(t)}>×</button>` : ''}</div>`; });
+}
+const gtParents = (b) => (b.config.family.parents || []).filter((p) => (b.grownupTasks || []).some((t) => t.who === p.id));
+// The grown-ups' rows under the kids on the phone's Today card.
+function GrownupToday({ b, refresh, withPin }) {
+  const ps = gtParents(b); if (!ps.length) return '';
+  return html`<div class="gtsec">${ps.map((p) => html`<div class="gtwho" key=${p.id}><div class="gtav" style=${{ background: p.color || 'var(--navy)' }}>${(p.name || '?')[0]}</div><div class="gtlist"><b>${p.name}</b><${GrownupRows} b=${b} p=${p} refresh=${refresh} withPin=${withPin} /></div></div>`)}</div>`;
+}
+// The kitchen screen: Mom and Dad's to-dos, only when there's something on the list.
+function GrownupCard({ b, refresh }) {
+  const ps = gtParents(b); if (!ps.length) return '';
+  return html`<div class="card gtcard"><div class="gth">📌 ${andList((b.config.family.parents || []).map((p) => p.name))}'s to-dos</div>
+    <div class="gtgrid">${ps.map((p) => html`<div class="gtwho" key=${p.id}><div class="gtav" style=${{ background: p.color || 'var(--navy)' }}>${(p.name || '?')[0]}</div><div class="gtlist"><b>${p.name}</b><${GrownupRows} b=${b} p=${p} refresh=${refresh} /></div></div>`)}</div></div>`;
+}
 // The grown-ups' home screen on their phones: what needs them, how the kids are doing, groceries, and today.
 function ParentToday({ b, refresh, setPage, openEv, withPin, openParents, openKids }) {
   const [, setHidTick] = useState(0);
@@ -751,11 +783,12 @@ function ParentToday({ b, refresh, setPage, openEv, withPin, openParents, openKi
     ${b.notes.length ? html`<div class="card ptcard"><div class="pth">📌 On the kitchen screen <span>${b.notes.length}</span></div>
       ${b.notes.map((n) => html`<div class="ptrow"><span>${n.text} <small>${n.from_who ? 'from ' + n.from_who + ' · ' : ''}${ago(n.created_at)}</small></span><button class="pill sm ghost" onClick=${async () => { await del('/api/note/' + n.id); chime('ok'); refresh(); }}>Remove</button></div>`)}
       <button class="ptmore" onClick=${() => setQuick('note')}>+ Post another note</button></div>` : ''}
-    <div class="card ptcard"><div class="pth">⭐ ${andList(b.kids.map((k) => k.name))} today</div>
+    <div class="card ptcard"><div class="pth">⭐ ${andList([...b.kids.map((k) => k.name), ...gtParents(b).map((p) => p.name)])} today</div>
       ${b.kids.map((k) => { const mine = k.today.filter((t) => !t.doneByOther); const done = mine.filter((t) => t.done).length; const left = mine.filter((t) => !t.done); const m = minsUntil(k.leaveTime, now);
         return html`<button class="ptkid" onClick=${() => setPage(k.id)}><${Avatar} kid=${k} size="48px" /><div class="ptk"><div><b>${k.name}</b> <span class="ptc">${done}/${mine.length}</span>${b.isSchoolDay && m > 0 && m < 240 ? html`<em>out the door in ${m} min</em>` : ''}</div>
           <div class="ptbar"><i style=${{ width: (mine.length ? Math.round(100 * done / mine.length) : 0) + '%', background: k.color }}></i></div>
-          <small>${left.length ? 'Left: ' + left.slice(0, 3).map((t) => t.title).join(', ') + (left.length > 3 ? ` +${left.length - 3}` : '') : mine.length ? 'All done today 🎉' : 'Nothing on the list today'}${k.weeklyAllowance > 0 ? ` · ${money(k.week.total)} by pay day ${payLabel(b)}` : ''}</small></div></button>`; })}</div>
+          <small>${left.length ? 'Left: ' + left.slice(0, 3).map((t) => t.title).join(', ') + (left.length > 3 ? ` +${left.length - 3}` : '') : mine.length ? 'All done today 🎉' : 'Nothing on the list today'}${k.weeklyAllowance > 0 ? ` · ${money(k.week.total)} by pay day ${payLabel(b)}` : ''}</small></div></button>`; })}
+      <${GrownupToday} b=${b} refresh=${refresh} withPin=${withPin} /></div>
     ${b.kids.some((k) => k.quiz?.on && k.quiz.week.length) ? html`<div class="card ptcard"><div class="pth">🧠 Brain quests this week</div>
       ${b.kids.filter((k) => k.quiz?.on).map((k) => { const w = k.quiz.week; const right = w.reduce((s, r) => s + r.score, 0), tot = w.reduce((s, r) => s + r.total, 0); const missed = [...new Set(w.flatMap((r) => r.missed))];
         return html`<div class="ptrow"><b style=${{ color: k.color }}>${k.name}</b><span>${w.length ? `${w.length} of ${k.quiz.perWeek} done · ${right}/${tot} right · ★ ${w.reduce((s, r) => s + r.stars, 0)}` : 'none yet'}${missed.length ? html`<small class="ptsub">Practice: ${missed.slice(0, 4).join(', ').toLowerCase()}</small>` : ''}</span></div>`; })}</div>` : ''}
@@ -768,21 +801,33 @@ function ParentToday({ b, refresh, setPage, openEv, withPin, openParents, openKi
       <div class="pth sub">Tomorrow</div>${evs(tomorrow).length ? evs(tomorrow).slice(0, 5).map(evRow) : html`<small class="ptempty">Nothing yet.</small>`}
       <button class="ptmore" onClick=${() => setPage('week')}>The whole week →</button></div>
     <div class="card ptcard"><div class="pth">⚡ Quick</div><div class="ptquick">
-      <button onClick=${() => setQuick('todo')}>📌 To-do for a kid</button><button onClick=${() => setQuick('note')}>💬 Note on the kitchen screen</button><button onClick=${() => setMealDay(tomorrow)}>🍽️ Plan tomorrow’s dinner</button></div></div>
+      <button onClick=${() => setQuick('todo')}>📌 To-do</button><button onClick=${() => setQuick('note')}>💬 Note on the kitchen screen</button><button onClick=${() => setMealDay(tomorrow)}>🍽️ Plan tomorrow’s dinner</button></div></div>
     ${sharing ? html`<${ShareSheet} items=${open} onClose=${() => setSharing(false)} />` : ''}
     ${quick ? html`<${QuickSheet} b=${b} kind=${quick} refresh=${refresh} onClose=${() => setQuick(null)} />` : ''}
     ${mealDay ? html`<${MealSheet} date=${mealDay} meal=${meal(mealDay)} onClose=${() => setMealDay(null)} refresh=${refresh} />` : ''}
   </div>`;
 }
+// A quick to-do (for a kid, all the kids, or a grown-up) or a note for the kitchen screen.
+// Grown-ups' to-dos can have any day and an optional time.
 function QuickSheet({ b, kind, refresh, onClose }) {
-  const [t, setT] = useState(''); const [kid, setKid] = useState('both'); const [when, setWhen] = useState(b.today);
-  const go = async () => { if (!t.trim()) return; try { if (kind === 'todo') await api('/api/todo', { title: t.trim(), kid: kid === 'both' ? null : kid, date: when }); else await api('/api/note', { text: t.trim(), from: b.me?.name || '', days: 3 }); chime('ok'); toast(kind === 'todo' ? 'Added to the list' : 'Posted on the kitchen screen'); refresh(); onClose(); } catch (e) { toast(e.message); } };
-  return html`<div class="ov" onClick=${onClose}><div class="sheet" style="width:min(460px,100%)" onClick=${(e) => e.stopPropagation()}><button class="close" onClick=${onClose}>×</button>
-    <h3>${kind === 'todo' ? '📌 To-do for a kid' : '💬 Note on the kitchen screen'}</h3>
-    <input class="gbox" autofocus value=${t} placeholder=${kind === 'todo' ? 'Return library books' : 'Pizza night! 🍕'} onInput=${(e) => setT(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && go()} />
-    ${kind === 'todo' ? html`<div class="chips big">${[...b.kids.map((k) => [k.id, k.name]), ['both', b.kids.length > 2 ? 'Everyone' : 'Both']].map(([id, n]) => html`<button class=${kid === id ? 'on' : ''} onClick=${() => setKid(id)}>${n}</button>`)}</div>
-      <div class="chips big"><button class=${when === b.today ? 'on' : ''} onClick=${() => setWhen(b.today)}>Today</button><button class=${when === addDays(b.today, 1) ? 'on' : ''} onClick=${() => setWhen(addDays(b.today, 1))}>Tomorrow</button></div>` : ''}
-    <div class="btns"><button class="pill" disabled=${!t.trim()} onClick=${go}>${kind === 'todo' ? 'Add' : 'Post'}</button></div></div></div>`;
+  const ps = b.config.family.parents || []; const tom = addDays(b.today, 1);
+  const [t, setT] = useState(''); const [kid, setKid] = useState('both'); const [when, setWhen] = useState(b.today); const [time, setTime] = useState(''); const [busy, setBusy] = useState(false);
+  const grown = ps.find((p) => p.id === kid); const picked = when && when !== b.today && when !== tom;
+  const go = async () => { if (!t.trim() || busy) return; setBusy(true); try {
+    if (kind !== 'todo') await api('/api/note', { text: t.trim(), from: b.me?.name || '', days: 3 });
+    else if (grown) await api('/api/grownup-task', { who: grown.id, title: t.trim(), date: when || null, time: when && time ? time : null });
+    else await api('/api/todo', { title: t.trim(), kid: kid === 'both' ? null : kid, date: when || b.today });
+    chime('ok'); toast(kind !== 'todo' ? 'Posted on the kitchen screen' : grown ? `Added for ${grown.name} 📌` : 'Added to the list'); refresh(); onClose(); } catch (e) { toast(e.message); setBusy(false); } };
+  const who = [...b.kids.map((k) => [k.id, k.name, k.color]), ['both', b.kids.length > 2 ? 'Everyone' : 'Both'], ...ps.map((p) => [p.id, p.name, p.color])];
+  return html`<div class="ov" onClick=${onClose}><div class="sheet qsheet" style="width:min(460px,100%)" onClick=${(e) => e.stopPropagation()}><button class="close" onClick=${onClose}>×</button>
+    <h3>${kind === 'todo' ? '📌 To-do' : '💬 Note on the kitchen screen'}</h3>
+    <input class="gbox" autofocus value=${t} maxlength="120" placeholder=${kind === 'todo' ? (grown ? 'Sign the field trip form' : 'Return library books') : 'Pizza night! 🍕'} onInput=${(e) => setT(e.target.value)} onKeyDown=${(e) => e.key === 'Enter' && go()} />
+    ${kind === 'todo' ? html`<label class="qlab">Who</label><div class="chips big">${who.map(([id, n, c]) => html`<button class=${kid === id ? 'on' : ''} onClick=${() => { setKid(id); if (!ps.some((p) => p.id === id) && !when) setWhen(b.today); }}>${c ? html`<i class="sw" style=${{ background: c }}></i>` : ''}${n}</button>`)}</div>
+      <label class="qlab">When</label><div class="chips big"><button class=${when === b.today ? 'on' : ''} onClick=${() => setWhen(b.today)}>Today</button><button class=${when === tom ? 'on' : ''} onClick=${() => setWhen(tom)}>Tomorrow</button>
+        <label class=${'qday' + (picked ? ' on' : '')}>${picked ? `${DAYN[fromYmd(when).getDay()]}, ${MON[fromYmd(when).getMonth()]} ${fromYmd(when).getDate()}` : 'Pick a day'}<input type="date" value=${picked ? when : ''} min=${b.today} onInput=${(e) => e.target.value && setWhen(e.target.value)} /></label>
+        ${grown ? html`<button class=${!when ? 'on' : ''} onClick=${() => setWhen('')}>Any day</button>` : ''}</div>
+      ${grown && when ? html`<label class="qlab">Time <small>if it matters</small></label><div class="gttime"><input type="time" value=${time} onInput=${(e) => setTime(e.target.value)} />${time ? html`<button class="pill sm ghost" onClick=${() => setTime('')}>No time</button>` : ''}</div>` : ''}` : ''}
+    <div class="btns"><button class="pill" disabled=${!t.trim() || busy} onClick=${go}>${kind === 'todo' ? 'Add' : 'Post'}</button></div></div></div>`;
 }
 // Kitchen screen → grown-ups' phones.
 function SendSheet({ b, onClose }) {
