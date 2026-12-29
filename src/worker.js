@@ -35,7 +35,7 @@ async function getConfig(env) {
   if (upgradeWardrobe(c)) await saveConfig(env, c);
   return c;
 }
-async function saveConfig(env, cfg) { await env.DB.prepare('INSERT INTO settings(key,value,updated_at,household_id) VALUES(?,?,?,?) ON CONFLICT(household_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('config', JSON.stringify(cfg), nowIso(), env.HID).run(); }
+async function saveConfig(env, cfg) { await env.DB.prepare('INSERT INTO settings(key,value,updated_at,household_id) VALUES(?,?,?,?) ON CONFLICT(household_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('config', JSON.stringify(cfg), nowIso(), env.HID).run(); await markBoardChanged(env).catch(() => {}); }
 function publicConfig(cfg) {
   const c = structuredClone(cfg); delete c.pin;
   c.calendars = c.calendars.map((x) => ({ ...x, url: undefined, hasUrl: !!x.url }));
@@ -45,6 +45,8 @@ async function getSetting(env, key, dflt) { const r = await env.DB.prepare('SELE
 async function setSetting(env, key, val) { await env.DB.prepare('INSERT INTO settings(key,value,updated_at,household_id) VALUES(?,?,?,?) ON CONFLICT(household_id,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(key, JSON.stringify(val), nowIso(), env.HID).run(); }
 // Admin (Parents) access is decided once per request: a parent's own signed-in device, or the right PIN (guesses limited).
 const ADMIN = new WeakMap();
+// The family a request is for, kept so the router's caller can mark that family's board as changed.
+const HID_OF = new WeakMap();
 const pinOk = (req) => ADMIN.get(req)?.ok === true;
 function denyAdmin(req) { const a = ADMIN.get(req); return a?.lockedMin ? json({ error: `Too many wrong PINs. Try again in ${a.lockedMin} minute${a.lockedMin === 1 ? '' : 's'}.`, needPin: true, locked: true }, 429) : json({ error: 'PIN', needPin: true }, 403); }
 async function decideAdmin(env, req, body, cfg, session, userCount = 1) {
@@ -189,6 +191,31 @@ async function board(env, cfg, req, url) {
   const turnText = instToday.filter((i) => i.turn).map((i) => `${cfg.kids.find((k) => k.id === i.kids[0])?.name} has ${i.title.toLowerCase()} today`).join('. ');
   return { version: env.CF_VERSION_METADATA?.id || 'dev', stage: env.STAGE || '', now: now.toISOString(), today, zone, weekStart: wk, calWeekStart, payDay: payDayYmd, payDayClosed: closed, isSchoolDay: P.isSchoolDay(today, cfg), tomorrowSchool: P.isSchoolDay(addDaysYmd(today, 1), cfg),
     config: publicConfig(cfg), idea: ID.ideaState(ideaRow, today), weather, tip, events: evs.events, rewardRequests: rewardReqs, photoIds, calendarStatus: evs.status, sampleData: evs.sample, kids, todos, claims, groceries, meals, notes, grownupTasks: GT.sortForBoard(grownupRows), turnText, recent: logs, instancesToday: instToday };
+}
+
+// Screens ask for the board every minute, and working it out takes most of the free plan's CPU time per
+// request (Cloudflare's 10 ms). So the worked-out board is saved and handed back as is, until something it
+// shows could have changed: a new day, pay day closing, anything sent to the board (markBoardChanged),
+// a calendar or weather refresh (the 15-minute job), a settings change, or a new version of the code.
+// A look at another date (?date=) is always worked out fresh.
+async function markBoardChanged(env) { await setSetting(env, 'boardver', Date.now() + '.' + uid()); }
+async function boardStamp(env, cfg) {
+  const now = new Date(); const zone = cfg.zone; const today = ymd(now, zone); const wk = P.payWeekStart(today, cfg);
+  const closed = BK.payDayClosed(today, addDaysYmd(wk, 6), parts(now, zone), cfg.week?.closesAt, true);
+  const [ver, fresh] = await Promise.all([getSetting(env, 'boardver', ''),
+    env.DB.prepare("SELECT key, fetched_at FROM cache WHERE key<>'board' AND household_id=? ORDER BY key").bind(env.HID).all().then((r) => r.results.map((x) => x.key + '@' + x.fetched_at))]);
+  return JSON.stringify([env.CF_VERSION_METADATA?.id || 'dev', today, closed, ver, fresh]) + '\n';
+}
+async function boardJson(env, cfg, req, url) {
+  const fresh = async () => { const { now, ...b } = await board(env, cfg, req, url); return JSON.stringify(b); };
+  if (url.searchParams.get('date')) return fresh();
+  // The stamp is read before the board is worked out, so a change made meanwhile still counts as new next time.
+  const stamp = await boardStamp(env, cfg);
+  const row = await env.DB.prepare("SELECT value FROM cache WHERE key='board' AND household_id=?").bind(env.HID).first().catch(() => null);
+  if (row?.value?.startsWith(stamp)) return row.value.slice(stamp.length);
+  const out = await fresh();
+  await env.DB.prepare("INSERT INTO cache(key,value,fetched_at,household_id) VALUES('board',?,?,?) ON CONFLICT(household_id,key) DO UPDATE SET value=excluded.value, fetched_at=excluded.fetched_at").bind(stamp + out, nowIso(), env.HID).run().catch(() => {});
+  return out;
 }
 
 // Each day's chore list is saved while the day is on, so once it's over the board scores it from what was
@@ -609,12 +636,21 @@ export default {
     ctx.waitUntil(PH.moveSome(env).catch(() => {}));
     ctx.waitUntil((async () => { for (const id of order) { const fenv = { ...env, HID: id }; try { const cfg = await getConfig(fenv); await Promise.all([getEvents(fenv, cfg, req, true), cached(fenv, wxKey(cfg), 0, () => H.fetchWeather(cfg), true), morningBriefing(fenv, cfg, req), payDayNotice(fenv, cfg, req).catch(() => {})]); } catch {} } })());
   },
+  // Anything sent to the board (a check, a quest, a new to-do...) marks the family's board as changed, once the change is saved,
+  // so screens get the new board on their next look instead of the saved copy (see boardJson).
   async fetch(req, env, ctx) {
+    const res = await route(req, env, ctx);
+    if (req.method !== 'GET' && req.method !== 'HEAD' && HID_OF.has(req) && new URL(req.url).pathname.startsWith('/api/')) await markBoardChanged({ ...env, HID: HID_OF.get(req) }).catch(() => {});
+    return res;
+  },
+};
+async function route(req, env, ctx) {
     const url = new URL(req.url); const path = url.pathname;
     const userCount = (await env.DB.prepare('SELECT COUNT(*) AS n FROM users /* all-families: is sign-in on for this site */ WHERE pw_hash IS NOT NULL').first().catch(() => ({ n: 0 })))?.n || 0;
     const session = userCount ? await A.readSession(env, req) : null;
     // From here on every lookup is for one family: the signed-in device's, or family 1 before sign-in exists.
     env = { ...env, HID: session?.household_id || 1, CTX: ctx };
+    HID_OF.set(req, env.HID);
     if (path.startsWith('/auth/') || ['/link', '/privacy', '/account', '/account/export', '/account/delete', '/owner'].includes(path)) { const r = await authRoute(env, req, path, await getConfig(env), userCount, session); if (r) return r; }
     if (path === '/api/login' && req.method === 'POST') {
       if (userCount) return redirect('/');
@@ -641,7 +677,12 @@ export default {
       const zone = cfg.zone; const today = ymd(new Date(), zone);
       ADMIN.set(req, await decideAdmin(env, req, body, cfg, session, userCount));
       const admin = () => pinOk(req);
-      if (path === '/api/board') return json({ ...(await board(env, cfg, req, url)), start: (session?.kind === 'parent' || local) ? await startProgress(env, cfg) : null, me: session ? { kind: session.kind, name: session.user_name, personId: session.person_id } : null, auth: { enabled: !!userCount, local, google: A.googleOn(env) }, appName: siteName(env, {}), feedbackPublic: !cfg.feedbackUrl && !!env.FEEDBACK_REPO && !!env.GITHUB_TOKEN });
+      if (path === '/api/board') {
+        // The board itself comes saved (boardJson); what depends on who is looking is added on top.
+        const head = JSON.stringify({ now: nowIso(), start: (session?.kind === 'parent' || local) ? await startProgress(env, cfg) : null, me: session ? { kind: session.kind, name: session.user_name, personId: session.person_id } : null, auth: { enabled: !!userCount, local, google: A.googleOn(env) }, appName: siteName(env, {}), feedbackPublic: !cfg.feedbackUrl && !!env.FEEDBACK_REPO && !!env.GITHUB_TOKEN });
+        const rest = await boardJson(env, cfg, req, url);
+        return new Response(rest.length > 2 ? head.slice(0, -1) + ',' + rest.slice(1) : head, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+      }
       if (path === '/api/health') return json({ ok: true, time: nowIso() });
       // Get the app on an iPhone or iPad: a one-time code so the new app opens signed in to this family.
       if (path === '/api/app/handoff' && method === 'POST') {
@@ -876,5 +917,4 @@ export default {
       }
       return err('not found', 404);
     } catch (e) { return err(e.message || String(e), 500); }
-  },
-};
+}
